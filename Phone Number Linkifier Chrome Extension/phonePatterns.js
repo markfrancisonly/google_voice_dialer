@@ -56,21 +56,28 @@
       settings[pattern.modeSetting] = 'recommended';
     }
     return settings;
-  }, {});
+  }, { openInVoice: true });
 
   const MAX_GOOGLE_VOICE_INPUT_LENGTH = 120;
   const PHONE_SEPARATOR_CHARS = '\\s.\\-\\u2010\\u2011\\u2012\\u2013\\u2014\\u2212';
   const PHONE_SEPARATOR = `[${PHONE_SEPARATOR_CHARS}]`;
-  const PHONE_PROMISCUOUS_SEPARATOR_CHARS = `${PHONE_SEPARATOR_CHARS}/\\u00b7`;
-  const PHONE_PROMISCUOUS_SEPARATOR = `[${PHONE_PROMISCUOUS_SEPARATOR_CHARS}]`;
-  const PHONE_PROMISCUOUS_SEPARATOR_RUN = `${PHONE_PROMISCUOUS_SEPARATOR}+`;
   const PHONE_DASH = '[\\-\\u2010\\u2011\\u2012\\u2013\\u2014\\u2212]';
-  const NANP_MODE_VALUES = new Set(['strict', 'recommended', 'promiscuous']);
-  const NANP_STRICT_PREFIX = `(?:\\+?1${PHONE_SEPARATOR})?`;
-  const NANP_STRICT_PAREN = `\\(\\s*\\d{3}\\s*\\)\\s+\\d{3}(?:${PHONE_DASH}|\\.|\\s+)\\d{4}`;
+  const NANP_SEPARATOR = `(?:${PHONE_DASH}|\\.|\\s+)`;
+  const NANP_PAREN_AREA = '\\(\\s*\\d{3}\\s*\\)';
+  const NANP_STRICT_PREFIX = `(?:\\+?1${NANP_SEPARATOR})?`;
+  const NANP_STRICT_PAREN = `${NANP_PAREN_AREA}\\s+\\d{3}${NANP_SEPARATOR}\\d{4}`;
   const NANP_STRICT_DASHES = `\\d{3}${PHONE_DASH}\\d{3}${PHONE_DASH}\\d{4}`;
   const NANP_STRICT_DOTS = '\\d{3}\\.\\d{3}\\.\\d{4}';
   const NANP_STRICT_SPACES = '\\d{3}\\s+\\d{3}\\s+\\d{4}';
+  const NANP_FORMATTED = `${NANP_STRICT_PREFIX}(?:${NANP_STRICT_PAREN}|${NANP_STRICT_DASHES}|${NANP_STRICT_DOTS}|${NANP_STRICT_SPACES})`;
+  const JOINED_NANP = `(${NANP_FORMATTED})(?:(${NANP_FORMATTED})|(\\d{3}))`;
+  const JOINED_INPUT = new RegExp(`^${JOINED_NANP}`);
+  const TRUNCATED_TAIL = new RegExp(`^${PHONE_DASH}\\s*(?:(?:\\.{3}|…)\\s*)?$`);
+  const TOLL_FREE = `(?:\\+?1${PHONE_SEPARATOR}?)?(?:800|888|877|866|855|844|833|822)`;
+  const VANITY_STANDARD = `${PHONE_SEPARATOR}?[A-Za-z0-9]{3}${PHONE_SEPARATOR}?[A-Za-z0-9]{4}`;
+  const VANITY_WORDS = `${PHONE_DASH}[A-Za-z]{2,6}${PHONE_DASH}[A-Za-z]{2,6}`;
+  const VANITY_PATTERN = `${TOLL_FREE}(?:${VANITY_WORDS}|${VANITY_STANDARD})`;
+  const VANITY_INPUT = new RegExp(`^${VANITY_PATTERN}$`);
 
   const LETTER_MAP = {
     A: '2', B: '2', C: '2',
@@ -83,25 +90,36 @@
     W: '9', X: '9', Y: '9', Z: '9'
   };
 
+  function wholeNumber(pattern) {
+    // Don't turn part of a product ID or a longer digit string into a link.
+    return new RegExp(`(?<![\\w+])${pattern}(?!\\w)`, 'g');
+  }
+
+  function nanpMatcher(pattern) {
+    // Consume joined displays before a looser mode can link across the join.
+    // They need at least a formatted number (12 chars) and three more digits.
+    const single = wholeNumber(pattern);
+    const joined = new RegExp(`${JOINED_NANP}|${single.source}`, 'g');
+    return text => text.length >= 15 && /\d{4}[\d(+]/.test(text) ? joined : single;
+  }
+
+  function flexibleNanp(plus, gap) {
+    const prefix = `(?:${plus}1${gap})?`;
+    return nanpMatcher(`${prefix}(?:${NANP_PAREN_AREA}|\\d{3})${gap}\\d{3}${gap}\\d{4}`);
+  }
+
   const NANP_MATCHERS = {
-    strict: {
-      id: 'nanp',
-      regex: new RegExp(`(?:^|[^\\d+])(${NANP_STRICT_PREFIX}(?:${NANP_STRICT_PAREN}|${NANP_STRICT_DASHES}|${NANP_STRICT_DOTS}|${NANP_STRICT_SPACES}))(?!\\d)`, 'g'),
-      captureGroup: 1
-    },
-    recommended: {
-      id: 'nanp',
-      regex: new RegExp(`(?:^|[^\\d+])((?:\\+?1${PHONE_SEPARATOR}?)?(?:\\(\\s*\\d{3}\\s*\\)|\\d{3})${PHONE_SEPARATOR}?\\d{3}${PHONE_SEPARATOR}?\\d{4})(?!\\d)`, 'g'),
-      captureGroup: 1
-    },
-    promiscuous: {
-      id: 'nanp',
-      regex: new RegExp(`(?:^|[^\\d+])((?:\\+?${PHONE_PROMISCUOUS_SEPARATOR}*1${PHONE_PROMISCUOUS_SEPARATOR}*)?(?:(?:\\(\\s*\\d{3}\\s*\\)|\\d{3})${PHONE_PROMISCUOUS_SEPARATOR}*\\d{3}${PHONE_PROMISCUOUS_SEPARATOR}*\\d{4}|\\d{3}${PHONE_PROMISCUOUS_SEPARATOR_RUN}\\d{3}${PHONE_PROMISCUOUS_SEPARATOR_RUN}\\d{4}))(?!\\d)`, 'g'),
-      captureGroup: 1
-    }
+    strict: nanpMatcher(NANP_FORMATTED),
+    recommended: flexibleNanp('\\+?', `${NANP_SEPARATOR}?`),
+    // Require a literal plus before allowing spaces ahead of 1. Starting
+    // at arbitrary whitespace would rescan long separator runs repeatedly.
+    promiscuous: flexibleNanp('(?:\\+\\s*)?', `[${PHONE_SEPARATOR_CHARS}/\\u00b7]*`)
   };
+  const NANP_MODE_VALUES = new Set(Object.keys(NANP_MATCHERS));
+  const VANITY_MATCHER = wholeNumber(`(?<!\\w${PHONE_DASH})${VANITY_PATTERN}(?!${PHONE_DASH}\\w)`);
 
   const MATCHERS = [
+    { id: 'nanp', modes: NANP_MATCHERS },
     {
       id: 'international',
       regex: new RegExp(`\\+(?!1(?:\\D|$))\\d{1,3}${PHONE_SEPARATOR}(?:\\d{1,4}${PHONE_SEPARATOR}){1,4}\\d{2,4}`, 'g')
@@ -111,28 +129,8 @@
       regex: new RegExp(`(?:^|[^\\d${PHONE_SEPARATOR_CHARS}])(\\d{3}${PHONE_SEPARATOR}\\d{4})(?![\\d${PHONE_SEPARATOR_CHARS}])`, 'g'),
       captureGroup: 1
     },
-    {
-      id: 'vanity',
-      regex: new RegExp(`(?:\\+?1${PHONE_SEPARATOR}?)?(?:800|888|877|866|855|844|833|822)${PHONE_SEPARATOR}?[A-Za-z0-9]{3}${PHONE_SEPARATOR}?[A-Za-z0-9]{4}`, 'g')
-    }
+    { id: 'vanity', regex: VANITY_MATCHER }
   ];
-
-  function hasPromiscuousNanpSignal(text) {
-    return /\+\s+1/.test(text) ||
-      /[\/\u00b7]/.test(text) ||
-      /\d\s+[.\-\u2010\u2011\u2012\u2013\u2014\u2212]\s+\d/.test(text);
-  }
-
-  function getNanpMatcher(settings, text) {
-    if (!settings.nanp) return null;
-    if (settings.nanpMode !== 'promiscuous') {
-      return NANP_MATCHERS[settings.nanpMode] || NANP_MATCHERS.recommended;
-    }
-
-    return hasPromiscuousNanpSignal(text)
-      ? NANP_MATCHERS.promiscuous
-      : NANP_MATCHERS.recommended;
-  }
 
   function mergeSettings(settings) {
     const source = settings || {};
@@ -176,13 +174,29 @@
     return merged;
   }
 
-  function mapVanityLetters(phone) {
-    const upper = phone.toUpperCase();
-    let mapped = '';
-    for (const char of upper) {
-      mapped += LETTER_MAP[char] || char;
+  function vanityDigits(phone) {
+    if (!/[A-Za-z]/.test(phone) || !VANITY_INPUT.test(phone)) return null;
+    // Keep the full label, but dial only seven subscriber digits. Only the
+    // two-word mnemonic form can exceed seven, never a numeric identifier.
+    let digits = '';
+    for (const char of phone.toUpperCase()) {
+      digits += char >= '0' && char <= '9' ? char : LETTER_MAP[char] || '';
     }
-    return mapped;
+    const length = digits.startsWith('1') ? 11 : 10;
+    return digits.length >= length ? digits.slice(0, length) : null;
+  }
+
+  function joinedNumbers(match) {
+    const [whole, first, second, area] = match;
+    const end = match.index + whole.length;
+    if (/[\w+]/.test(match.input.charAt(match.index - 1)) || /\w/.test(match.input.charAt(end))) return [];
+    if (second) return [first, second];
+
+    // A clipped duplicate must repeat this exact area code and end in a
+    // dangling dash, optionally followed by the snippet's ellipsis.
+    const firstArea = first.replace(/\D/g, '').slice(-10, -7);
+    if (area !== firstArea || !TRUNCATED_TAIL.test(match.input.slice(end))) return [];
+    return [first];
   }
 
   function luhnCheck(digits) {
@@ -206,10 +220,14 @@
   }
 
   function normalizeMatch(phone, patternId) {
-    const trimmed = phone.slice(0, 80).trim();
+    if (phone.length > 80) return null;
+    const trimmed = phone.trim();
     const hadPlus = trimmed.startsWith('+');
-    const mapped = mapVanityLetters(trimmed);
-    const digits = mapped.replace(/\D/g, '');
+    if (patternId === 'vanity') {
+      const digits = vanityDigits(trimmed);
+      return digits ? (hadPlus ? '+' : '') + digits : null;
+    }
+    const digits = trimmed.replace(/\D/g, '');
 
     if (digits.length < 7 || digits.length > 15) return null;
     if (isProbablyCreditCard(digits)) return null;
@@ -234,53 +252,54 @@
       return digits.length === 7 ? digits : null;
     }
 
-    if (patternId === 'vanity') {
-      if (!(digits.length === 10 || (digits.length === 11 && digits.startsWith('1')))) return null;
-    }
-
-    return (hadPlus ? '+' : '') + digits;
+    return null;
   }
 
   function collectMatches(text, settings) {
     const enabled = mergeSettings(settings);
-    const nanpMatcher = getNanpMatcher(enabled, text);
-    const matchers = nanpMatcher ? [nanpMatcher, ...MATCHERS] : MATCHERS;
     const matches = [];
 
-    for (const matcher of matchers) {
-      if (!enabled[matcher.id]) continue;
+    function addMatch(patternId, text, start) {
+      const tel = normalizeMatch(text, patternId);
+      if (tel) matches.push({ patternId, text, tel, start, end: start + text.length });
+    }
 
-      matcher.regex.lastIndex = 0;
+    for (const matcher of MATCHERS) {
+      if (!enabled[matcher.id]) continue;
+      if (matcher.id === 'international' && !text.includes('+')) continue;
+      if (matcher.id === 'vanity' && !text.includes('8')) continue;
+
+      const regex = matcher.modes ? matcher.modes[enabled.nanpMode](text) : matcher.regex;
+      regex.lastIndex = 0;
       let match;
-      while ((match = matcher.regex.exec(text)) !== null) {
+      while ((match = regex.exec(text)) !== null) {
         const phoneText = matcher.captureGroup ? match[matcher.captureGroup] : match[0];
         const relativeIndex = matcher.captureGroup ? match[0].indexOf(phoneText) : 0;
         const start = match.index + relativeIndex;
         if (matcher.id === 'nanp' && start > 0 && /\+\s*$/.test(text.slice(Math.max(0, start - 4), start))) {
           continue;
         }
-        const tel = normalizeMatch(phoneText, matcher.id);
-
-        if (tel) {
-          matches.push({
-            patternId: matcher.id,
-            text: phoneText,
-            tel,
-            start,
-            end: start + phoneText.length
-          });
+        if (matcher.id === 'nanp' && match[1]) {
+          let offset = start;
+          for (const part of joinedNumbers(match)) {
+            addMatch('nanp', part, offset);
+            offset += part.length;
+          }
+        } else {
+          addMatch(matcher.id, phoneText, start);
         }
       }
     }
 
+    if (matches.length < 2) return matches;
+    // After sorting, only the furthest end of earlier candidates matters.
+    let coveredEnd = 0;
     return matches
-      .sort((a, b) => a.start - b.start || (b.end - b.start) - (a.end - a.start))
-      .filter((match, index, sorted) => {
-        for (let i = 0; i < index; i++) {
-          const previous = sorted[i];
-          if (match.start < previous.end && match.end > previous.start) return false;
-        }
-        return true;
+      .sort((a, b) => a.start - b.start || b.end - a.end)
+      .filter((match) => {
+        const keep = match.start >= coveredEnd;
+        coveredEnd = Math.max(coveredEnd, match.end);
+        return keep;
       });
   }
 
@@ -307,10 +326,6 @@
     return depth === 0;
   }
 
-  function isTollFreeVanityCandidate(text) {
-    return /^(?:\+?1[-.\s]?)?(?:800|888|877|866|855|844|833|822)[-.\s]?[A-Z0-9]{3}[-.\s]?[A-Z0-9]{4}$/i.test(text);
-  }
-
   function passesGoogleVoiceInputPrecheck(phone) {
     if (typeof phone !== 'string') return false;
     const trimmed = phone.trim();
@@ -327,23 +342,28 @@
   }
 
   function sanitizeGoogleVoiceCandidate(phone) {
-    const trimmed = phone.trim();
+    let trimmed = phone.trim();
     if (!passesGoogleVoiceInputPrecheck(trimmed)) return null;
     if (!/^(?:\+?\d|\+?\s*\(\s*\d|\(\s*\d)/.test(trimmed)) return null;
     if (!hasBalancedParentheses(trimmed)) return null;
 
+    const display = trimmed.startsWith('(') && trimmed.endsWith(')') ? trimmed.slice(1, -1).trim() : trimmed;
+    const joined = JOINED_INPUT.exec(display);
+    if (joined) {
+      // A selection or existing tel: URI must identify exactly one target.
+      const [first, second] = joinedNumbers(joined);
+      if (!first) return null;
+      if (second && (joined[0].length !== display.length ||
+          first.replace(/\D/g, '').slice(-10) !== second.replace(/\D/g, '').slice(-10))) return null;
+      trimmed = first;
+    }
+
     const plusCount = (trimmed.match(/\+/g) || []).length;
     if (plusCount > 1 || (plusCount === 1 && !trimmed.startsWith('+'))) return null;
 
-    if (/[A-Z]/i.test(trimmed)) {
-      if (!isTollFreeVanityCandidate(trimmed)) return null;
-    } else if (/[^+\d\s().-]/.test(trimmed)) {
-      return null;
-    }
-
+    const digits = /[^+\d\s().-]/.test(trimmed) ? vanityDigits(trimmed) : trimmed.replace(/\D/g, '');
+    if (!digits) return null;
     const hadPlus = /^\+/.test(trimmed);
-    const mapped = mapVanityLetters(trimmed);
-    const digits = mapped.replace(/\D/g, '');
     const shouldUseInternationalPrefix = hadPlus || digits.length > 10;
     const sanitized = (shouldUseInternationalPrefix ? '+' : '') + digits;
     return passesGoogleVoiceSanitizedPostcheck(sanitized) ? sanitized : null;
@@ -352,9 +372,8 @@
   function collectGoogleVoiceInputCandidates(text) {
     const candidates = [];
     const numericCandidateRegex = /(?:\+?\d|\+?\s*\(\s*\d|\(\s*\d)[\d\s().-]{5,}\d/g;
-    const vanityCandidateRegex = /(?:\+?1[-.\s]?)?(?:800|888|877|866|855|844|833|822)[-.\s]?[A-Za-z0-9]{3}[-.\s]?[A-Za-z0-9]{4}/g;
 
-    for (const regex of [numericCandidateRegex, vanityCandidateRegex]) {
+    for (const regex of [numericCandidateRegex, VANITY_MATCHER]) {
       regex.lastIndex = 0;
       let match;
       while ((match = regex.exec(text)) !== null) {
@@ -392,6 +411,31 @@
 
   function normalizePermissivePhoneForTel(phone, options) {
     return sanitizeGoogleVoicePhoneInput(phone, options);
+  }
+
+  // Voice expects a number, not the escaped "tel:..." URI Chrome passes
+  // to a registered protocol handler. Never append extension or query digits.
+  function googleVoiceNumber({ selectionText, linkUrl }) {
+    let number = selectionText?.trim();
+    if (!number) {
+      if (!/^tel:/i.test(linkUrl)) return null;
+      try {
+        number = decodeURIComponent(linkUrl.slice(4)).split(/[;?,#]/, 1)[0];
+      } catch {
+        return null;
+      }
+    }
+
+    number = number.replace(/^(?:phone|tel|call|fax)\s*:?\s*/i, '')
+      .replace(/[\u2010-\u2014\u2212\u00b7/]/g, '-').trim();
+    const tel = sanitizeGoogleVoicePhoneInput(number, { requireFullMatch: true });
+    if (!tel) return null;
+    return /^\d{10}$/.test(tel) ? '+1' + tel : tel;
+  }
+
+  function googleVoiceCallUrl(info) {
+    const tel = googleVoiceNumber(info);
+    return tel ? 'https://voice.google.com/u/0/calls?a=nc,' + encodeURIComponent(tel) : null;
   }
 
   function loadSettings() {
@@ -442,6 +486,8 @@
     passesGoogleVoiceSanitizedPostcheck,
     isValidGoogleVoicePhoneInput,
     normalizePermissivePhoneForTel,
+    googleVoiceNumber,
+    googleVoiceCallUrl,
     loadSettings,
     saveSettings
   };

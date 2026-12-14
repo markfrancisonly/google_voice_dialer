@@ -2,6 +2,7 @@ const patternsForm = document.getElementById('patterns');
 const resetButton = document.getElementById('reset');
 const statusElement = document.getElementById('status');
 
+const openInVoice = document.getElementById('open-in-voice');
 let statusTimer = null;
 
 function showStatus(message) {
@@ -13,7 +14,7 @@ function showStatus(message) {
 }
 
 function getFormSettings() {
-  const settings = {};
+  const settings = { openInVoice: openInVoice.checked };
   for (const pattern of PhonePatternSettings.PATTERN_DEFINITIONS) {
     const input = patternsForm.elements[pattern.id];
     settings[pattern.id] = Boolean(input && input.checked);
@@ -37,6 +38,7 @@ async function saveFormSettings() {
 }
 
 function renderPatterns(settings) {
+  openInVoice.checked = settings.openInVoice;
   patternsForm.textContent = '';
 
   for (const pattern of PhonePatternSettings.PATTERN_DEFINITIONS) {
@@ -78,6 +80,7 @@ function renderPatterns(settings) {
 
       const modeSelect = document.createElement('select');
       modeSelect.name = pattern.modeSetting;
+      modeSelect.setAttribute('aria-label', `${pattern.label} matching`);
       modeSelect.disabled = !checkbox.checked;
       modeSelect.addEventListener('click', (event) => {
         event.stopPropagation();
@@ -108,6 +111,7 @@ function renderPatterns(settings) {
   }
 }
 
+openInVoice.addEventListener('change', saveFormSettings);
 patternsForm.addEventListener('change', saveFormSettings);
 
 resetButton.addEventListener('click', async () => {

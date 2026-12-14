@@ -124,3 +124,12 @@ select:disabled {
   color: #236342;
   font-size: 12px;
 }
+
+.call-routing {
+  margin-bottom: 8px;
+}
+
+.call-routing .pattern-description {
+  display: block;
+  margin-top: 2px;
+}

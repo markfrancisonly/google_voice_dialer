@@ -2,107 +2,24 @@
 
 importScripts('phonePatterns.js');
 
-const GOOGLE_VOICE_CALL_URL = 'https://voice.google.com/u/0/calls?a=nc,';
-const POPUP_WIDTH = 520;
-const POPUP_HEIGHT = 680;
-const MAX_SELECTED_GOOGLE_VOICE_INPUT_LENGTH = 120;
 const MENU_CALL_SELECTION = 'callPhone';
+const GENERIC_LINK_TITLE = 'Call link phone number';
+let titleTimer = null;
 
-function buildGoogleVoiceCallUrl(tel) {
-  return GOOGLE_VOICE_CALL_URL + encodeURIComponent(tel);
-}
-
-function getChromeWindow(windowId) {
-  return new Promise((resolve) => {
-    chrome.windows.get(windowId, (currentWindow) => {
-      if (chrome.runtime.lastError) {
-        resolve(null);
-        return;
-      }
-
-      resolve(currentWindow);
-    });
-  });
-}
-
-function createChromeWindow(createData) {
-  return new Promise((resolve, reject) => {
-    chrome.windows.create(createData, (createdWindow) => {
-      if (chrome.runtime.lastError) {
-        reject(new Error(chrome.runtime.lastError.message));
-        return;
-      }
-
-      resolve(createdWindow);
-    });
-  });
-}
-
-async function openGoogleVoicePopup(tel, tab) {
-  const createData = {
-    url: buildGoogleVoiceCallUrl(tel),
-    type: 'popup',
-    width: POPUP_WIDTH,
-    height: POPUP_HEIGHT
-  };
-
-  if (tab && typeof tab.windowId === 'number') {
+async function openVoiceCall(url, tab) {
+  // The top frame can follow a normal link into the installed Voice app.
+  // A restricted page or a tab from before installation may have no listener.
+  if (typeof tab?.id === 'number') {
     try {
-      const currentWindow = await getChromeWindow(tab.windowId);
-      if (
-        currentWindow &&
-        typeof currentWindow.left === 'number' &&
-        typeof currentWindow.top === 'number' &&
-        typeof currentWindow.width === 'number' &&
-        typeof currentWindow.height === 'number'
-      ) {
-        createData.left = Math.round(currentWindow.left + (currentWindow.width - POPUP_WIDTH) / 2);
-        createData.top = Math.round(currentWindow.top + (currentWindow.height - POPUP_HEIGHT) / 2);
-      }
-    } catch (err) {
-      console.warn('Could not center Google Voice popup:', err);
+      const handled = await chrome.tabs.sendMessage(tab.id, {
+        type: 'phoneLinkifierOpenVoice', url
+      }, { frameId: 0 });
+      if (handled === true) return;
+    } catch {
+      // Fall back to a tab when the content script is unavailable.
     }
   }
-
-  await createChromeWindow(createData);
-}
-
-function extractTelLinkText(linkUrl) {
-  if (!linkUrl || !linkUrl.toLowerCase().startsWith('tel:')) return null;
-
-  let phone = linkUrl.slice(4).trim();
-  const queryIndex = phone.search(/[?;]/);
-  if (queryIndex !== -1) {
-    phone = phone.slice(0, queryIndex);
-  }
-
-  try {
-    phone = decodeURIComponent(phone);
-  } catch (err) {
-    // Use the raw phone string if the link contains malformed escaping.
-  }
-
-  return phone;
-}
-
-function normalizeSelectedPhoneText(phoneText) {
-  if (typeof phoneText !== 'string') return null;
-
-  const trimmed = phoneText
-    .replace(/[\u2010\u2011\u2012\u2013\u2014\u2212]/g, '-')
-    .replace(/\s+/g, ' ')
-    .trim();
-
-  if (!trimmed || trimmed.length > MAX_SELECTED_GOOGLE_VOICE_INPUT_LENGTH) return null;
-  if (!/\d/.test(trimmed)) return null;
-  if (/[^0-9A-Za-z+*#().,:\-\s]/.test(trimmed)) return null;
-  if ((trimmed.match(/\+/g) || []).length > 1) return null;
-
-  return trimmed;
-}
-
-function normalizeTelLinkPhoneText(phoneText) {
-  return PhonePatternSettings.sanitizeGoogleVoicePhoneInput(phoneText, { requireFullMatch: true });
+  await chrome.tabs.create({ url });
 }
 
 async function showInvalidPhoneToast(tab, message) {
@@ -163,14 +80,41 @@ function registerContextMenus() {
   });
 }
 
-registerContextMenus();
+chrome.runtime.onInstalled.addListener(registerContextMenus);
+chrome.runtime.onStartup.addListener(registerContextMenus);
+
+// Chrome shares this menu across tabs. Keep the number only for the current
+// right-click and drop it before the worker goes idle.
+function cancelTitleReset() {
+  if (titleTimer === null) return;
+  clearTimeout(titleTimer);
+  titleTimer = null;
+  chrome.tabs.onActivated.removeListener(resetLinkTitle);
+}
+
+function resetLinkTitle() {
+  cancelTitleReset();
+  chrome.contextMenus.update(MENU_CALL_SELECTION, { title: GENERIC_LINK_TITLE }, () => {
+    void chrome.runtime.lastError;
+  });
+}
 
 function updateContextMenuVisibility(context, shouldRefresh) {
   const hasSelection = Boolean(context.selectionText && context.selectionText.trim());
-  const hasTelLink = Boolean(context.linkUrl && context.linkUrl.toLowerCase().startsWith('tel:'));
+  const hasTelLink = /^tel:/i.test(context.linkUrl);
+  const number = !hasSelection && hasTelLink && PhonePatternSettings.googleVoiceNumber(context);
+  let title = hasSelection ? "Call '%s'" : GENERIC_LINK_TITLE;
+
+  cancelTitleReset();
+  if (number) {
+    const display = number.replace(/^\+1(\d{3})(\d{3})(\d{4})$/, '($1) $2-$3');
+    title = `Call '${display}'`;
+    titleTimer = setTimeout(resetLinkTitle, 5000);
+    chrome.tabs.onActivated.addListener(resetLinkTitle);
+  }
 
   chrome.contextMenus.update(MENU_CALL_SELECTION, {
-    title: hasSelection ? "Call '%s'" : 'Call link phone number',
+    title,
     visible: hasSelection || hasTelLink
   }, () => {
     void chrome.runtime.lastError;
@@ -195,35 +139,18 @@ chrome.runtime.onMessage.addListener((message) => {
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (info.menuItemId !== MENU_CALL_SELECTION) return;
 
-  if (info.selectionText) {
-    const selected = info.selectionText;
-    const tel = normalizeSelectedPhoneText(selected);
-
-    if (!tel) {
-      await showInvalidPhoneToast(tab, 'Selected text cannot be sent to Google Voice');
-      return;
-    }
-
-    try {
-      await openGoogleVoicePopup(tel, tab);
-    } catch (err) {
-      console.error('Error opening Google Voice call popup:', err);
-    }
+  const url = PhonePatternSettings.googleVoiceCallUrl(info);
+  if (!url) {
+    const message = info.selectionText
+      ? 'Selected text cannot be sent to Google Voice'
+      : 'This tel link is not a valid phone number';
+    await showInvalidPhoneToast(tab, message);
     return;
   }
 
-  if (info.linkUrl) {
-    const phoneText = extractTelLinkText(info.linkUrl);
-    const tel = phoneText ? normalizeTelLinkPhoneText(phoneText) : null;
-
-    if (tel) {
-      try {
-        await openGoogleVoicePopup(tel, tab);
-      } catch (err) {
-        console.error('Error opening Google Voice call popup:', err);
-      }
-    } else {
-      await showInvalidPhoneToast(tab, 'This tel link is not a valid phone number');
-    }
+  try {
+    await openVoiceCall(url, tab);
+  } catch (err) {
+    console.error('Error opening Google Voice call:', err);
   }
 });

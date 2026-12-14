@@ -9,7 +9,6 @@ if (window.top !== window.self) {
   (function () {
     'use strict';
 
-    // Loose-ish regex — we'll validate digits later
     const phonePatterns = window.PhonePatternSettings;
     let activePatternSettings = phonePatterns.getDefaultSettings();
 
@@ -20,26 +19,20 @@ if (window.top !== window.self) {
       'TIME', 'DATA', 'METER', 'PROGRESS', 'MATH'
     ]);
 
-    // Lowered soft limit to reduce memory on massive pages
+    // Apply limits per scan so new messages on long-lived pages still get processed.
     const MAX_TEXT_NODES_TO_PROCESS = 15000;
-    const MAX_INLINE_RUN_CONTAINERS_TO_PROCESS = 1200;
-    const MAX_INLINE_RUN_TEXT_LENGTH = 240;
+    const INLINE_TAGS = new Set(['B', 'EM', 'I', 'MARK', 'SMALL', 'SPAN', 'STRONG', 'U']);
+    const MAX_INLINE_RUN_TEXT_LENGTH = 512;
     const MAX_INLINE_RUN_TEXT_NODES = 24;
     const INLINE_RUN_ASCEND_LIMIT = 5;
     const MAX_PROMISCUOUS_ANCHORS_TO_PROCESS = 400;
 
-    // Cache for visibility results to avoid repeated getComputedStyle calls
-    const visibilityCache = new WeakMap();
-
-    // Used to debounce mutation processing
+    let visibilityCache = new WeakMap();
+    const replacedText = new WeakSet();
+    const originalLinks = new WeakMap();
+    const createdLinks = new WeakSet();
     let mutationTimer = null;
     const mutationRoots = new Set();
-    let scannedTextNodeCount = 0;
-    let scannedInlineRunContainerCount = 0;
-    let scannedPromiscuousAnchorCount = 0;
-    let stoppedDueToLimit = false;
-    let processedInlineRunContainers = new WeakSet();
-    let processedPromiscuousAnchors = new WeakSet();
 
     // Debug flag (set to false for production to remove logs)
     const DEBUG = false;
@@ -52,7 +45,6 @@ if (window.top !== window.self) {
       }
     };
 
-    // Quick Luhn check — used to avoid turning credit cards into phone links
     function isVisibleEnough(el) {
       // Walk up a few ancestors checking things cheaply and caching results
       let depth = 0;
@@ -89,162 +81,101 @@ if (window.top !== window.self) {
       const parent = textNode.parentNode;
       if (parent.nodeType !== Node.ELEMENT_NODE) return true;
 
-      const tag = parent.tagName;
-      if (SKIP_TAGS.has(tag)) return true;
-
-      // skip contenteditable areas and form controls
       if (parent.isContentEditable) return true;
-
-      // skip if inside an existing <a>
-      // check up to a few ancestors (cheap)
-      let el = parent;
-      let depth = 0;
-      while (el && depth < 6) {
-        if (el.tagName === 'A') return true;
-        el = el.parentElement;
-        depth++;
+      // A search highlight can also be inside a link, button or code sample.
+      for (let el = parent; el; el = el.parentElement) {
+        if (SKIP_TAGS.has(el.tagName)) return true;
       }
-
-      // skip mostly whitespace nodes
-      if (!textNode.data || !textNode.data.trim()) return true;
-
       return false;
     }
 
-    function linkifyTextNode(textNode) {
-      if (stoppedDueToLimit) return;
-      if (scannedTextNodeCount >= MAX_TEXT_NODES_TO_PROCESS) {
-        stoppedDueToLimit = true;
-        if (DEBUG) console.warn('phone-linkifier: reached processing limit, stopping further scans');
-        return;
-      }
-      scannedTextNodeCount++;
-
-      const parent = textNode.parentNode;
-      if (!parent || parent.nodeType !== Node.ELEMENT_NODE) return;
-      if (shouldSkipTextNode(textNode)) return;
-      if (!isVisibleEnough(parent)) return;
-
-      const text = textNode.data;
-      if (!text || !text.trim()) return;
-
-      // Avoid very short text chunks
-      if (text.length < 6) return;
-      if (!/\d/.test(text)) return;
-
-      const matches = phonePatterns.findPhoneMatches(text, activePatternSettings);
-      if (matches.length === 0) return;
-
-      let lastIndex = 0;
-      const frag = document.createDocumentFragment();
-      let anyMatch = false;
-
-      try {
-        for (const match of matches) {
-          if (stoppedDueToLimit) break;
-
-          const phoneText = match.text;
-          const start = match.start;
-          const end = match.end;
-
-          // append leading text
-          if (start > lastIndex) {
-            frag.appendChild(document.createTextNode(text.slice(lastIndex, start)));
-          }
-
-          // create anchor
-          const a = document.createElement('a');
-          a.setAttribute('href', `tel:${match.tel}`);
-          a.textContent = phoneText;
-          // mark it so future scans don't try to re-linkify
-          a.dataset.telLinkifier = '1';
-          frag.appendChild(a);
-          anyMatch = true;
-
-          lastIndex = end;
-        }
-      } catch (err) {
-        if (DEBUG) console.warn('phone-linkifier: phone matching error', err);
-        return;
-      }
-
-      if (anyMatch) {
-        // append trailing text
-        if (lastIndex < text.length) {
-          frag.appendChild(document.createTextNode(text.slice(lastIndex)));
-        }
-        try {
-          parent.replaceChild(frag, textNode);
-        } catch (err) {
-          // might fail if DOM changed — ignore
-          if (DEBUG) console.debug('phone-linkifier: replaceChild failed', err);
-          return;
-        }
-      }
-
+    function createPhoneLink(tel) {
+      const link = document.createElement('a');
+      link.setAttribute('href', `tel:${tel}`);
+      // Search snippets often override link colors and remove underlines.
+      link.style.textDecorationLine = 'underline';
+      link.dataset.telLinkifier = '1';
+      createdLinks.add(link);
+      return link;
     }
 
-    // Collect text nodes under a root element (skip inside anchors & skip small text nodes)
-    function collectTextNodes(root) {
-      const nodes = [];
+    function linkifyTextNode(textNode) {
+      if (textNode.length < 7) return;
+      const parent = textNode.parentElement;
+      const text = textNode.data;
+      const matches = phonePatterns.findPhoneMatches(text, activePatternSettings);
+      if (!matches.length || !isVisibleEnough(parent)) return;
+
+      const frag = document.createDocumentFragment();
+      let lastIndex = 0;
+      for (const match of matches) {
+        if (match.start > lastIndex) frag.append(text.slice(lastIndex, match.start));
+        const link = createPhoneLink(match.tel);
+        link.textContent = match.text;
+        frag.appendChild(link);
+        lastIndex = match.end;
+      }
+      if (lastIndex < text.length) frag.append(text.slice(lastIndex));
+      parent.replaceChild(frag, textNode);
+      replacedText.add(textNode);
+    }
+
+    function collectTextNodes(root, nodes) {
       try {
         const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
         let node;
         while ((node = walker.nextNode())) {
+          // Keep short digit fragments for numbers split across inline tags.
+          const text = node.data;
+          if (!/\d/.test(text)) continue;
+          if (text.length < 7 && !node.previousSibling && !node.nextSibling &&
+              !INLINE_TAGS.has(node.parentElement?.tagName)) continue;
           if (shouldSkipTextNode(node)) continue;
           nodes.push(node);
-          if (nodes.length + scannedTextNodeCount >= MAX_TEXT_NODES_TO_PROCESS) break;
+          if (nodes.length >= MAX_TEXT_NODES_TO_PROCESS) break;
         }
       } catch (err) {
         // TreeWalker may throw on unusual roots; ignore
         if (DEBUG) console.debug('phone-linkifier: TreeWalker error', err);
       }
+    }
+
+    // Walk only through adjacent formatting. Neither links nor block elements
+    // can become part of a number, even when their combined text looks valid.
+    function adjacentText(node, forward) {
+      const sibling = forward ? 'nextSibling' : 'previousSibling';
+      const child = forward ? 'firstChild' : 'lastChild';
+      let depth = 0;
+      while (!node[sibling]) {
+        node = node.parentElement;
+        if (!node || !INLINE_TAGS.has(node.tagName) || ++depth > INLINE_RUN_ASCEND_LIMIT) return null;
+      }
+      node = node[sibling];
+      while (node && node.nodeType === Node.ELEMENT_NODE && INLINE_TAGS.has(node.tagName)) {
+        if (node.isContentEditable || ++depth > INLINE_RUN_ASCEND_LIMIT * 2) return null;
+        node = node[child];
+      }
+      return node?.nodeType === Node.TEXT_NODE ? node : null;
+    }
+
+    function inlineRun(seed) {
+      const nodes = [seed];
+      let length = seed.length;
+      for (const forward of [false, true]) {
+        let node = seed;
+        while ((node = adjacentText(node, forward))) {
+          length += node.length;
+          if (nodes.length >= MAX_INLINE_RUN_TEXT_NODES || length > MAX_INLINE_RUN_TEXT_LENGTH) break;
+          if (forward) nodes.push(node);
+          else nodes.unshift(node);
+        }
+      }
       return nodes;
     }
 
-    function getInlineRunContainer(textNode) {
-      if (!textNode || !textNode.parentElement || !/\d/.test(textNode.data || '')) return null;
-
-      let element = textNode.parentElement;
-      let best = null;
-      let depth = 0;
-      while (element && element !== document.body && depth < INLINE_RUN_ASCEND_LIMIT) {
-        if (SKIP_TAGS.has(element.tagName) || element.isContentEditable) break;
-        if (typeof element.closest === 'function' && element.closest('a')) break;
-
-        const text = element.textContent || '';
-        if (text.length > MAX_INLINE_RUN_TEXT_LENGTH) break;
-        if (/\d/.test(text) && phonePatterns.findPhoneMatches(text, activePatternSettings).length > 0) {
-          best = element;
-        }
-
-        element = element.parentElement;
-        depth++;
-      }
-
-      return best;
-    }
-
-    function collectInlineRunContainers(textNodes) {
-      const containers = [];
-      const seen = new Set();
-
-      for (const textNode of textNodes) {
-        if (containers.length >= MAX_INLINE_RUN_CONTAINERS_TO_PROCESS) break;
-
-        const container = getInlineRunContainer(textNode);
-        if (!container || seen.has(container)) continue;
-
-        seen.add(container);
-        containers.push(container);
-      }
-
-      return containers;
-    }
-
-    function getTextPosition(nodeMap, index) {
+    function getTextPosition(nodeMap, index, isEnd = false) {
       for (const item of nodeMap) {
-        if (index >= item.start && index <= item.end) {
+        if (index >= item.start && (index < item.end || (isEnd && index === item.end))) {
           return {
             node: item.node,
             offset: Math.min(index - item.start, item.node.data.length)
@@ -254,92 +185,64 @@ if (window.top !== window.self) {
       return null;
     }
 
-    function linkifyInlineRunContainer(container) {
-      if (stoppedDueToLimit || !container || !container.isConnected) return;
-      if (processedInlineRunContainers.has(container)) return;
-      processedInlineRunContainers.add(container);
-
-      if (scannedInlineRunContainerCount >= MAX_INLINE_RUN_CONTAINERS_TO_PROCESS) return;
-      scannedInlineRunContainerCount++;
-
-      if (!isVisibleEnough(container)) return;
-      if (typeof container.closest === 'function' && container.closest('a')) return;
-
-      const textNodes = [];
-      let text = '';
-
-      try {
-        const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT, null);
-        let node;
-        while ((node = walker.nextNode())) {
-          if (shouldSkipTextNode(node)) continue;
-          if (!node.data) continue;
-
-          const nextLength = text.length + node.data.length;
-          if (nextLength > MAX_INLINE_RUN_TEXT_LENGTH) return;
-
-          textNodes.push({
-            node,
-            start: text.length,
-            end: nextLength
-          });
-          if (textNodes.length > MAX_INLINE_RUN_TEXT_NODES) return;
-
-          text += node.data;
-        }
-      } catch (err) {
-        if (DEBUG) console.debug('phone-linkifier: inline TreeWalker error', err);
+    function linkifyCandidate(seed, seen) {
+      if (seen.has(seed) || !seed.isConnected || shouldSkipTextNode(seed)) return;
+      if (!seed.previousSibling && !seed.nextSibling && !INLINE_TAGS.has(seed.parentElement.tagName)) {
+        linkifyTextNode(seed);
+        return;
+      }
+      const nodes = inlineRun(seed);
+      if (nodes.length === 1) {
+        linkifyTextNode(seed);
         return;
       }
 
-      if (textNodes.length < 2 || !/\d/.test(text)) return;
-
+      // Match the visible label before linking any of its component pieces.
+      // A short highlight can contain an area code, or even just one digit.
+      let text = '';
+      const textNodes = nodes.map(node => {
+        seen.add(node);
+        const start = text.length;
+        text += node.data;
+        return { node, start, end: text.length };
+      });
       const matches = phonePatterns.findPhoneMatches(text, activePatternSettings);
-      if (matches.length === 0) return;
-
+      // Work backwards so offsets before each replacement remain valid.
       for (let i = matches.length - 1; i >= 0; i--) {
         const match = matches[i];
         const startPosition = getTextPosition(textNodes, match.start);
-        const endPosition = getTextPosition(textNodes, match.end);
+        const endPosition = getTextPosition(textNodes, match.end, true);
 
         if (!startPosition || !endPosition) continue;
-        if (startPosition.node === endPosition.node) continue;
         if (!startPosition.node.isConnected || !endPosition.node.isConnected) continue;
 
         try {
           const range = document.createRange();
           range.setStart(startPosition.node, startPosition.offset);
           range.setEnd(endPosition.node, endPosition.offset);
+          // Do not wrap a hidden or block-styled span simply because it
+          // uses the same tag as an inline highlight.
+          const common = range.commonAncestorContainer;
+          const crossesBlock = node => {
+            if (node === common) return false;
+            for (let el = node.parentElement; el && el !== common; el = el.parentElement) {
+              const display = getComputedStyle(el).display;
+              if (display !== 'inline' && display !== 'contents') return true;
+            }
+            return false;
+          };
+          if (range.toString() !== match.text || textNodes.some(item =>
+            item.start < match.end && item.end > match.start &&
+            (!isVisibleEnough(item.node.parentElement) || crossesBlock(item.node))
+          )) continue;
 
-          const a = document.createElement('a');
-          a.setAttribute('href', `tel:${match.tel}`);
-          a.dataset.telLinkifier = '1';
+          const a = createPhoneLink(match.tel);
           a.appendChild(range.extractContents());
           range.insertNode(a);
         } catch (err) {
           if (DEBUG) console.debug('phone-linkifier: inline linkify failed', err);
         }
       }
-    }
-
-    function processInlineRunContainersInBatches(containers, batchSize = 40) {
-      if (!containers || containers.length === 0) return;
-
-      let i = 0;
-      function step(deadline) {
-        const hasIdleBudget = deadline && typeof deadline.timeRemaining === 'function';
-        const end = Math.min(containers.length, i + batchSize);
-
-        for (; i < end; i++) {
-          if (hasIdleBudget && deadline.timeRemaining() < 4) break;
-          linkifyInlineRunContainer(containers[i]);
-        }
-
-        if (i < containers.length && !stoppedDueToLimit) {
-          scheduleIdle(step);
-        }
-      }
-      scheduleIdle(step);
     }
 
     function canConvertAnchorTextToPhone(text, match) {
@@ -350,22 +253,14 @@ if (window.top !== window.self) {
       return /^(?:phone|tel|call|fax)?\s*:?\s*$/i.test(before) && !after;
     }
 
-    function processPromiscuousPhoneAnchors(root) {
-      if (!root || root.nodeType !== Node.ELEMENT_NODE) return;
-
-      const anchors = root.matches && root.matches('a')
-        ? [root]
-        : Array.from(root.querySelectorAll('a'));
-
+    function processPromiscuousPhoneAnchors(root, budget) {
+      if (!budget) return 0;
+      const anchors = root.matches('a') ? [root] : root.querySelectorAll('a');
       for (const anchor of anchors) {
-        if (scannedPromiscuousAnchorCount >= MAX_PROMISCUOUS_ANCHORS_TO_PROCESS) return;
-        if (!anchor || processedPromiscuousAnchors.has(anchor)) continue;
-        processedPromiscuousAnchors.add(anchor);
-        scannedPromiscuousAnchorCount++;
-
+        if (!budget) break;
+        budget--;
         const href = anchor.getAttribute('href') || '';
         if (href.toLowerCase().startsWith('tel:')) continue;
-        if (!isVisibleEnough(anchor)) continue;
 
         const text = (anchor.textContent || '').replace(/\s+/g, ' ').trim();
         if (!/\d/.test(text) || text.length > 80) continue;
@@ -373,176 +268,208 @@ if (window.top !== window.self) {
         const matches = phonePatterns.findPhoneMatches(text, activePatternSettings);
         if (matches.length !== 1 || !canConvertAnchorTextToPhone(text, matches[0])) continue;
 
+        if (matches[0].patternId !== 'nanp' || !isVisibleEnough(anchor)) continue;
+        originalLinks.set(anchor, anchor.getAttribute('href'));
         anchor.setAttribute('href', `tel:${matches[0].tel}`);
         anchor.dataset.telLinkifier = '1';
       }
+      return budget;
     }
 
-    // Process nodes in non-blocking batches
-    function processNodesInBatches(nodes, onComplete, batchSize = 250) {
-      let i = 0;
+    function processInBatches(items, batchSize, process) {
+      if (!items.length) return;
+      const settings = activePatternSettings;
+      let index = 0;
       function step(deadline) {
-        const hasIdleBudget = deadline && typeof deadline.timeRemaining === 'function';
-        const end = Math.min(nodes.length, i + batchSize);
-
-        for (; i < end; i++) {
-          if (hasIdleBudget && deadline.timeRemaining() < 4) break;
-          linkifyTextNode(nodes[i]);
+        if (settings !== activePatternSettings) return;
+        const start = index;
+        const end = Math.min(items.length, start + batchSize);
+        while (index < end) {
+          // A timed-out idle callback has zero spare time. Still make progress.
+          if (deadline && deadline.timeRemaining() < 4 && (!deadline.didTimeout || index > start)) break;
+          process(items[index++]);
         }
-
-        if (i < nodes.length && !stoppedDueToLimit) {
-          scheduleIdle(step);
-        } else if (typeof onComplete === 'function' && !stoppedDueToLimit) {
-          onComplete();
-        }
+        if (index < items.length) scheduleIdle(step);
       }
       scheduleIdle(step);
     }
 
-    function processRoot(root) {
-      if (stoppedDueToLimit) return;
-      const settings = phonePatterns.mergeSettings(activePatternSettings);
-      const isPromiscuousNanp = settings.nanp && settings.nanpMode === 'promiscuous';
-
-      if (isPromiscuousNanp) {
-        processPromiscuousPhoneAnchors(root);
+    function processRoots(roots) {
+      const { nanp, nanpMode } = activePatternSettings;
+      const promiscuous = nanp && nanpMode === 'promiscuous';
+      const nodes = [];
+      let anchorBudget = MAX_PROMISCUOUS_ANCHORS_TO_PROCESS;
+      visibilityCache = new WeakMap();
+      for (const root of roots) {
+        if (promiscuous) anchorBudget = processPromiscuousPhoneAnchors(root, anchorBudget);
+        collectTextNodes(root, nodes);
+        if (nodes.length >= MAX_TEXT_NODES_TO_PROCESS) break;
       }
-
-      const nodes = collectTextNodes(root);
-      if (nodes.length === 0) return;
-      const inlineRunContainers = isPromiscuousNanp
-        ? collectInlineRunContainers(nodes)
-        : [];
-      processNodesInBatches(nodes, () => {
-        processInlineRunContainersInBatches(inlineRunContainers);
-      });
+      const seen = new WeakSet();
+      processInBatches(nodes, 250, node => linkifyCandidate(node, seen));
     }
 
     function processDocumentInitial() {
-      if (!document.body) return;
-      // start scanning the document body but do it in idle to avoid blocking
-      scheduleIdle(() => processRoot(document.body));
+      const settings = activePatternSettings;
+      scheduleIdle(() => {
+        if (document.body && settings === activePatternSettings) processRoots([document.body]);
+      });
     }
 
     function unlinkGeneratedLinks() {
-      const links = document.querySelectorAll('a[data-tel-linkifier="1"]');
-      for (const link of links) {
-        const parent = link.parentNode;
-        if (!parent) continue;
-        parent.replaceChild(document.createTextNode(link.textContent || ''), link);
-        parent.normalize();
+      const parents = new Set();
+      for (const link of document.querySelectorAll('a[data-tel-linkifier="1"]')) {
+        if (originalLinks.has(link)) {
+          const href = originalLinks.get(link);
+          if (href === null) link.removeAttribute('href');
+          else link.setAttribute('href', href);
+          originalLinks.delete(link);
+          delete link.dataset.telLinkifier;
+        } else if (createdLinks.has(link)) {
+          parents.add(link.parentNode);
+          link.replaceWith(...link.childNodes);
+        }
       }
+      for (const parent of parents) parent.normalize();
     }
 
-    function resetProcessingState() {
-      scannedTextNodeCount = 0;
-      scannedInlineRunContainerCount = 0;
-      scannedPromiscuousAnchorCount = 0;
-      stoppedDueToLimit = false;
-      processedInlineRunContainers = new WeakSet();
-      processedPromiscuousAnchors = new WeakSet();
+    function followVoiceLink(url) {
+      // A detached link avoids the site's click handlers. Unlike a popup,
+      // normal link navigation also works without transient page activation.
+      const link = document.createElement('a');
+      link.href = url;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.click();
     }
 
-    function getContextMenuLinkUrl(eventTarget) {
+    chrome.runtime.onMessage.addListener((message, sender, respond) => {
+      if (sender.id !== chrome.runtime.id || message?.type !== 'phoneLinkifierOpenVoice') return;
+      if (!message.url?.startsWith('https://voice.google.com/u/0/calls?a=nc,')) {
+        respond(false);
+        return;
+      }
+      followVoiceLink(message.url);
+      respond(true);
+    });
+
+    // Handle both existing tel: anchors (including Gmail's) and our links.
+    // Keep the actual href intact for copy, modified clicks and other dialers.
+    window.addEventListener('click', (event) => {
+      if (!activePatternSettings.openInVoice || !event.isTrusted || event.defaultPrevented ||
+          event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (event.target?.isContentEditable) return;
+      const linkUrl = getTelLinkUrl(event.target);
+      if (!linkUrl) return;
+      const url = phonePatterns.googleVoiceCallUrl({ linkUrl });
+      if (!url) return;
+
+      event.preventDefault();
+      event.stopPropagation();
+      followVoiceLink(url);
+    }, true);
+
+    function getTelLinkUrl(eventTarget) {
       const element = eventTarget && eventTarget.nodeType === Node.ELEMENT_NODE
         ? eventTarget
         : eventTarget && eventTarget.parentElement;
 
       if (!element || typeof element.closest !== 'function') return '';
 
-      const link = element.closest('a[href^="tel:"]');
+      const link = element.closest('a[href^="tel:" i]');
       return link ? link.href : '';
     }
 
-    function updateContextMenuForTarget(eventTarget) {
-      const selectionText = String(window.getSelection ? window.getSelection() : '').trim();
+    let lastMenuLink = '';
+    let lastMenuUpdate = -Infinity;
+    let hoverTimer = null;
 
+    function sendMenuContext(linkUrl, selectionText = '') {
+      if (!chrome.runtime?.id) return;
+      // A single right-click fires multiple events. Recheck the destination,
+      // but avoid waking the worker again for the same recent preview.
+      const now = performance.now();
+      if (linkUrl && linkUrl === lastMenuLink && now - lastMenuUpdate < 250) return;
+      lastMenuLink = linkUrl;
+      lastMenuUpdate = now;
       chrome.runtime.sendMessage({
         type: 'phoneLinkifierContextMenu',
         selectionText,
-        linkUrl: selectionText ? '' : getContextMenuLinkUrl(eventTarget)
+        linkUrl
       }, () => {
         // Reading lastError prevents noisy console output if the extension is reloading.
         void chrome.runtime.lastError;
       });
     }
 
+    // Some Chrome builds take a snapshot of the menu on mouse-down. Prepare
+    // the title as a phone link gains focus, without sending selected text.
+    let hoveredLink = '';
+    function prepareLinkMenu(event) {
+      if (!event.isTrusted) return;
+      const linkUrl = getTelLinkUrl(event.target);
+      if (linkUrl === hoveredLink) return;
+      hoveredLink = linkUrl;
+      clearTimeout(hoverTimer);
+      if (!linkUrl) {
+        if (lastMenuLink) sendMenuContext('');
+        return;
+      }
+      // Passing over a list of contacts should not message the worker for
+      // every row. A right-click bypasses this short delay.
+      hoverTimer = setTimeout(() => {
+        if (window.getSelection()?.isCollapsed) sendMenuContext(linkUrl);
+      }, 35);
+    }
+
     function updateContextMenuForRightClick(event) {
-      updateContextMenuForTarget(event.target);
+      clearTimeout(hoverTimer);
+      const selectionText = String(window.getSelection() || '').trim();
+      sendMenuContext(selectionText ? '' : getTelLinkUrl(event.target), selectionText);
     }
 
     function updateContextMenuBeforeRightClick(event) {
       if (event.button !== 2) return;
-      updateContextMenuForTarget(event.target);
+      updateContextMenuForRightClick(event);
     }
 
+    document.addEventListener('pointerover', prepareLinkMenu, true);
+    document.addEventListener('focusin', prepareLinkMenu, true);
     document.addEventListener('pointerdown', updateContextMenuBeforeRightClick, true);
-    document.addEventListener('mousedown', updateContextMenuBeforeRightClick, true);
     document.addEventListener('contextmenu', updateContextMenuForRightClick, true);
 
-    // Debounced mutation handler: collect roots and process them once quiet
-    function getProcessableMutationRoot(root) {
-      if (!root) return null;
-      if (root.nodeType === Node.ELEMENT_NODE) return root;
-      if (root.nodeType === Node.TEXT_NODE) return root.parentElement || null;
-      return null;
-    }
-
-    function collectTopLevelMutationRoots() {
-      const uniqueRoots = [];
-      const seenRoots = new Set();
-
+    function processMutations() {
+      mutationTimer = null;
+      const roots = [];
+      // Check only ancestors, never every pair of siblings.
       for (const root of mutationRoots) {
-        const processableRoot = getProcessableMutationRoot(root);
-        if (!processableRoot || seenRoots.has(processableRoot)) continue;
-
-        seenRoots.add(processableRoot);
-        uniqueRoots.push(processableRoot);
+        if (!root.isConnected) continue;
+        let ancestor = root.parentElement;
+        while (ancestor && !mutationRoots.has(ancestor)) ancestor = ancestor.parentElement;
+        if (!ancestor) roots.push(root);
       }
-
-      return uniqueRoots.filter((root) => {
-        for (const other of uniqueRoots) {
-          if (root !== other && other.contains(root)) return false;
-        }
-        return true;
-      });
+      mutationRoots.clear();
+      if (roots.length) processRoots(roots);
     }
 
-    function scheduleMutationProcessing() {
-      if (mutationTimer) clearTimeout(mutationTimer);
-      mutationTimer = setTimeout(() => {
-        const roots = collectTopLevelMutationRoots();
-        mutationRoots.clear();
-
-        for (const r of roots) {
-          processRoot(r);
-        }
-      }, 120); // 120ms debounce window
-    }
-
-    // Observe DOM changes: only collect added nodes and changed text
     const observer = new MutationObserver((mutations) => {
       for (const m of mutations) {
-        if (stoppedDueToLimit) break;
-        if (m.type === 'childList') {
-          for (const added of m.addedNodes) {
-            if (!added) continue;
-            // Skip if this is our own link (prevents potential loops)
-            if (added.nodeType === Node.ELEMENT_NODE && added.dataset && added.dataset.telLinkifier) continue;
-            // For text nodes, add the parent
-            if (added.nodeType === Node.TEXT_NODE) {
-              mutationRoots.add(added.parentElement || added);
-            } else if (added.nodeType === Node.ELEMENT_NODE) {
-              // avoid scanning huge document root repeatedly — mark the element
-              mutationRoots.add(added);
-            }
+        if (m.type === 'characterData') {
+          if (m.target.parentElement) mutationRoots.add(m.target.parentElement);
+          continue;
+        }
+        // One replaceChild record contains our link AND any surrounding text.
+        if (m.removedNodes.length === 1 && replacedText.delete(m.removedNodes[0])) continue;
+        for (const added of m.addedNodes) {
+          if (added.nodeType === Node.TEXT_NODE && added.parentElement) {
+            mutationRoots.add(added.parentElement);
+          } else if (added.nodeType === Node.ELEMENT_NODE && !added.dataset?.telLinkifier) {
+            mutationRoots.add(added);
           }
-        } else if (m.type === 'characterData') {
-          // text changed
-          mutationRoots.add(m.target.parentElement || m.target);
         }
       }
-      scheduleMutationProcessing();
+      // Bound the wait even on pages with a constant stream of changes.
+      if (mutationRoots.size && !mutationTimer) mutationTimer = setTimeout(processMutations, 120);
     });
 
     // Start observing after body exists (or wait for DOMContentLoaded)
@@ -578,9 +505,21 @@ if (window.top !== window.self) {
       chrome.storage.onChanged.addListener((changes, areaName) => {
         if (areaName !== 'sync' || !changes[phonePatterns.STORAGE_KEY]) return;
 
-        activePatternSettings = phonePatterns.mergeSettings(changes[phonePatterns.STORAGE_KEY].newValue);
+        const next = phonePatterns.mergeSettings(changes[phonePatterns.STORAGE_KEY].newValue);
+        // A routing change alone should not tear down and re-create page links.
+        if (phonePatterns.PATTERN_DEFINITIONS.every(({ id, modeSetting }) =>
+          next[id] === activePatternSettings[id] &&
+          (!modeSetting || next[modeSetting] === activePatternSettings[modeSetting])
+        )) {
+          activePatternSettings.openInVoice = next.openInVoice;
+          return;
+        }
+        activePatternSettings = next;
+        clearTimeout(mutationTimer);
+        mutationTimer = null;
+        mutationRoots.clear();
         unlinkGeneratedLinks();
-        resetProcessingState();
+        observer.takeRecords(); // The fresh full scan includes these changes.
         processDocumentInitial();
       });
     }
@@ -592,12 +531,5 @@ if (window.top !== window.self) {
       startObserver();
     });
 
-    // Public for debugging
-    window.__phoneLinkifier = {
-      resetCounters() {
-        resetProcessingState();
-        visibilityCache.clear && visibilityCache.clear();
-      }
-    };
   })();
 }
