@@ -50,13 +50,18 @@
     }
   ];
 
+  const CALL_PROVIDERS = Object.freeze({
+    default: 'Default dialer',
+    voice: 'Google Voice'
+  });
+
   const DEFAULT_SETTINGS = PATTERN_DEFINITIONS.reduce((settings, pattern) => {
     settings[pattern.id] = pattern.defaultEnabled !== false;
     if (pattern.modeSetting) {
       settings[pattern.modeSetting] = 'recommended';
     }
     return settings;
-  }, { openInVoice: true });
+  }, { callProvider: 'default' });
 
   const MAX_GOOGLE_VOICE_INPUT_LENGTH = 120;
   const PHONE_SEPARATOR_CHARS = '\\s.\\-\\u2010\\u2011\\u2012\\u2013\\u2014\\u2212';
@@ -171,6 +176,14 @@
       merged.nanpMode = DEFAULT_SETTINGS.nanpMode;
     }
 
+    // Preserve 1.3.0's explicitly saved opt-in. New profiles use the system dialer.
+    if (!Object.hasOwn(source, 'callProvider') && source.openInVoice === true) {
+      merged.callProvider = 'voice';
+    }
+    delete merged.openInVoice;
+    if (typeof merged.callProvider !== 'string' || !Object.hasOwn(CALL_PROVIDERS, merged.callProvider)) {
+      merged.callProvider = DEFAULT_SETTINGS.callProvider;
+    }
     return merged;
   }
 
@@ -439,15 +452,15 @@
   }
 
   function loadSettings() {
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       if (!global.chrome || !chrome.storage || !chrome.storage.sync) {
         resolve(mergeSettings());
         return;
       }
 
-      chrome.storage.sync.get({ [STORAGE_KEY]: DEFAULT_SETTINGS }, (result) => {
+      chrome.storage.sync.get(STORAGE_KEY, (result) => {
         if (chrome.runtime && chrome.runtime.lastError) {
-          resolve(mergeSettings());
+          reject(new Error(chrome.runtime.lastError.message));
           return;
         }
 
@@ -477,6 +490,7 @@
   global.PhonePatternSettings = {
     STORAGE_KEY,
     PATTERN_DEFINITIONS,
+    CALL_PROVIDERS,
     getDefaultSettings: () => mergeSettings(),
     mergeSettings,
     findPhoneMatches: collectMatches,

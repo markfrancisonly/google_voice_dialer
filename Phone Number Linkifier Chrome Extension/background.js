@@ -139,18 +139,33 @@ chrome.runtime.onMessage.addListener((message) => {
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (info.menuItemId !== MENU_CALL_SELECTION) return;
 
-  const url = PhonePatternSettings.googleVoiceCallUrl(info);
-  if (!url) {
+  let callProvider;
+  try {
+    ({ callProvider } = await PhonePatternSettings.loadSettings());
+  } catch {
+    await showInvalidPhoneToast(tab, 'Could not read the selected dialer. Try again.');
+    return;
+  }
+  const tel = PhonePatternSettings.googleVoiceNumber(info);
+  if (!tel) {
     const message = info.selectionText
-      ? 'Selected text cannot be sent to Google Voice'
+      ? 'Select one complete phone number to call'
       : 'This tel link is not a valid phone number';
     await showInvalidPhoneToast(tab, message);
     return;
   }
 
   try {
-    await openVoiceCall(url, tab);
+    if (callProvider === 'voice') {
+      await openVoiceCall(PhonePatternSettings.googleVoiceCallUrl(info), tab);
+    } else {
+      await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        func: (number) => window.location.assign('tel:' + number),
+        args: [tel]
+      });
+    }
   } catch (err) {
-    console.error('Error opening Google Voice call:', err);
+    console.error('Error opening phone link:', err);
   }
 });

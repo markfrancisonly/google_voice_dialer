@@ -41,17 +41,20 @@ Phone Number Linkifier, open `chrome://extensions`, enable Developer mode,
 choose **Load unpacked**, and select `Phone Number Linkifier Chrome Extension`
 (the folder containing `manifest.json`). Reload existing pages such as Gmail.
 
-**Open phone links in Google Voice** is on by default. A normal click on a
-supported `tel:` link opens the [Google Voice call URL](https://support.google.com/voice/answer/3379129?hl=en)
-for account `/u/0`. Ten-digit numbers use country code +1. Include the country
-code and leading + for international numbers. Voice handles confirmation.
-Chrome can open the installed Voice app when it captures links. Otherwise
-the URL opens in a browser tab.
+**Open Phone Links In** applies to ordinary clicks and right-click **Call**.
+New installs and Reset use **Default dialer**. It sends a `tel:` link to the
+handler configured in Chrome or your operating system. An ordinary click
+preserves the site's original `tel:` URI, including any extension.
 
-Turn the option off to leave clicks to Chrome's current phone handler or the
-separate Tel Link Opener extension. The **Call** context menu always opens
-Voice for a selected number or phone link. Linkifier leaves Chrome's
-protocol settings unchanged.
+Choose **Google Voice** to open its [call confirmation](https://support.google.com/voice/answer/3379129?hl=en)
+for account `/u/0` in the installed app if Chrome captures the link, or in
+a browser tab. Google Voice and right-click **Call** use the main number.
+Ten-digit numbers use country code +1. For international numbers, include
+the country code and leading +. Changing the dialer takes effect on the
+next click in open tabs. Linkifier leaves Chrome's protocol settings unchanged.
+
+On Google Search, Linkifier recognizes business phone controls when the
+displayed number matches the call label.
 
 | US / Canada matching | Examples added at this level |
 | --- | --- |

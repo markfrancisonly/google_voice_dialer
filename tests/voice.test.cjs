@@ -45,10 +45,11 @@ test('rejects malformed or ambiguous input without sending unrelated text to Voi
   }
 });
 
-function loadBackground() {
+function loadBackground(callProvider = 'voice') {
   const handlers = {};
   const menu = {};
   const opened = [];
+  const settings = { ...PhonePatternSettings, loadSettings: async () => ({ callProvider }) };
   const event = name => ({
     addListener(fn) { handlers[name] = fn; },
     removeListener(fn) {
@@ -73,6 +74,14 @@ function loadBackground() {
       onInstalled: event('installed'),
       onStartup: event('startup')
     },
+    scripting: {
+      async executeScript({ target, func, args }) {
+        const window = {
+          location: { assign(url) { opened.push(['native', target.tabId, url]); } }
+        };
+        vm.runInNewContext('(' + func.toString() + ')(args[0])', { window, args });
+      }
+    },
     tabs: {
       onActivated: event('activated'),
       async sendMessage(id, message, options) {
@@ -84,7 +93,7 @@ function loadBackground() {
   };
   const file = path.join(__dirname, '../Phone Number Linkifier Chrome Extension/background.js');
   vm.runInNewContext(fs.readFileSync(file, 'utf8'), {
-    chrome, importScripts() {}, PhonePatternSettings,
+    chrome, importScripts() {}, PhonePatternSettings: settings,
     setTimeout(fn) { handlers.timeout = fn; return fn; },
     clearTimeout(fn) { assert.equal(fn, handlers.timeout); delete handlers.timeout; }
   });
@@ -147,5 +156,28 @@ test('right-click Call delegates to the top frame and falls back for unavailable
     [23, 0, 'phoneLinkifierOpenVoice', call + '%2B16505550102'],
     ['tab', call + '%2B16505550101'],
     ['tab', call + '%2B16505550101']
+  ]);
+});
+
+test('only the two supported dialers are selectable, including after an upgrade', () => {
+  const { CALL_PROVIDERS, mergeSettings } = PhonePatternSettings;
+  assert.deepEqual(CALL_PROVIDERS, { default: 'Default dialer', voice: 'Google Voice' });
+  assert.equal(mergeSettings().callProvider, 'default');
+  assert.equal(mergeSettings({ openInVoice: false }).callProvider, 'default');
+  assert.equal(mergeSettings({ openInVoice: true }).callProvider, 'voice');
+  assert.equal(mergeSettings({ callProvider: 'voice', openInVoice: false }).callProvider, 'voice');
+  for (const callProvider of ['teams', 'zoom', 'webex', 'toString', null]) {
+    assert.equal(mergeSettings({ callProvider, openInVoice: true }).callProvider, 'default');
+  }
+});
+
+test('right-click Call sends both selection and link numbers to the default dialer', async () => {
+  const { handlers, opened } = loadBackground('default');
+  for (const info of [{ selectionText: '(650) 555-0101' }, { linkUrl: 'tel:%2B16505550101;ext=23' }]) {
+    await handlers.click({ menuItemId: 'callPhone', ...info }, { id: 23 });
+  }
+  assert.deepEqual(opened, [
+    ['native', 23, 'tel:+16505550101'],
+    ['native', 23, 'tel:+16505550101']
   ]);
 });
