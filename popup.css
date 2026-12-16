@@ -1,3 +1,37 @@
+:root {
+  color-scheme: light dark;
+  --page: #f7f8fb;
+  --card: #ffffff;
+  --card-border: #dde2eb;
+  --text: #172033;
+  --secondary: #445066;
+  --description: #5d687a;
+  --control: #ffffff;
+  --control-border: #c6ccd8;
+  --hover: #eef2f7;
+  --disabled: #7b8493;
+  --disabled-bg: #eef2f7;
+  --status: #236342;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #191b20;
+    --card: #24272e;
+    --card-border: #3c424e;
+    --text: #f0f3fa;
+    --secondary: #c3cde0;
+    --description: #b3bdce;
+    --control: #2d323b;
+    --control-border: #798598;
+    --hover: #3b4351;
+    --disabled: #a0aabb;
+    --disabled-bg: #252930;
+    --status: #86dca8;
+    accent-color: #8ab4f8;
+  }
+}
+
 * {
   box-sizing: border-box;
 }
@@ -5,8 +39,8 @@
 body {
   margin: 0;
   min-width: 340px;
-  color: #172033;
-  background: #f7f8fb;
+  color: var(--text);
+  background: var(--page);
   font: 14px/1.4 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 
@@ -22,40 +56,38 @@ body {
   margin-bottom: 10px;
 }
 
-h1 {
+h1, h2 {
   margin: 0;
   font-size: 16px;
   font-weight: 650;
 }
 
+button, select {
+  border: 1px solid var(--control-border);
+  border-radius: 6px;
+  color: inherit;
+  background: var(--control);
+  font: inherit;
+}
+
 button {
   min-height: 30px;
-  border: 1px solid #c6ccd8;
-  border-radius: 6px;
   padding: 4px 10px;
-  color: #172033;
-  background: #ffffff;
-  font: inherit;
   cursor: pointer;
 }
 
 button:hover {
-  background: #eef2f7;
+  background: var(--hover);
 }
 
 select {
   min-height: 28px;
-  border: 1px solid #c6ccd8;
-  border-radius: 6px;
   padding: 3px 8px;
-  color: #172033;
-  background: #ffffff;
-  font: inherit;
 }
 
 select:disabled {
-  color: #7b8493;
-  background: #eef2f7;
+  color: var(--disabled);
+  background: var(--disabled-bg);
 }
 
 .patterns {
@@ -68,9 +100,9 @@ select:disabled {
   grid-template-columns: 18px 1fr;
   gap: 9px;
   padding: 10px;
-  border: 1px solid #dde2eb;
+  border: 1px solid var(--card-border);
   border-radius: 8px;
-  background: #ffffff;
+  background: var(--card);
 }
 
 .pattern input {
@@ -92,7 +124,7 @@ select:disabled {
 }
 
 .pattern-example {
-  color: #445066;
+  color: var(--secondary);
   font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
   font-size: 12px;
   white-space: nowrap;
@@ -100,7 +132,7 @@ select:disabled {
 
 .pattern-description {
   margin: 0;
-  color: #5d687a;
+  color: var(--description);
   font-size: 12px;
 }
 
@@ -113,7 +145,7 @@ select:disabled {
 }
 
 .pattern-mode-label {
-  color: #445066;
+  color: var(--secondary);
   font-size: 12px;
   font-weight: 600;
 }
@@ -121,15 +153,20 @@ select:disabled {
 .status {
   min-height: 18px;
   margin: 10px 0 0;
-  color: #236342;
+  color: var(--status);
   font-size: 12px;
 }
 
-.call-routing {
-  margin-bottom: 8px;
+.calling {
+  margin-top: 20px;
 }
 
-.call-routing .pattern-description {
-  display: block;
-  margin-top: 2px;
+.call-routing {
+  grid-template-columns: 1fr;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+#call-provider {
+  width: 100%;
 }

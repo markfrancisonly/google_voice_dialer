@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <meta name="color-scheme" content="light dark">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Phone Number Linkifier</title>
   <link rel="stylesheet" href="popup.css">
@@ -13,14 +14,14 @@
       <button id="reset" type="button">Reset</button>
     </header>
 
-    <label class="pattern call-routing">
-      <input type="checkbox" id="open-in-voice">
-      <span>
-        <span class="pattern-name">Open phone links in Google Voice</span>
-        <span class="pattern-description">Turn off to use your default dialer. Right-click Call always uses Voice.</span>
-      </span>
-    </label>
     <form id="patterns" class="patterns"></form>
+    <section class="calling" aria-labelledby="calling-title">
+      <h2 id="calling-title"><label for="call-provider">Open Phone Links In</label></h2>
+      <div class="pattern call-routing">
+        <select id="call-provider" aria-describedby="call-help"></select>
+        <p id="call-help" class="pattern-description">Applies to phone links and right-click “Call”.</p>
+      </div>
+    </section>
     <p id="status" class="status" aria-live="polite"></p>
   </main>
 

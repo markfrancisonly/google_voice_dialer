@@ -2,7 +2,10 @@ const patternsForm = document.getElementById('patterns');
 const resetButton = document.getElementById('reset');
 const statusElement = document.getElementById('status');
 
-const openInVoice = document.getElementById('open-in-voice');
+const callProvider = document.getElementById('call-provider');
+for (const [value, label] of Object.entries(PhonePatternSettings.CALL_PROVIDERS)) {
+  callProvider.add(new Option(label, value));
+}
 let statusTimer = null;
 
 function showStatus(message) {
@@ -14,7 +17,7 @@ function showStatus(message) {
 }
 
 function getFormSettings() {
-  const settings = { openInVoice: openInVoice.checked };
+  const settings = { callProvider: callProvider.value };
   for (const pattern of PhonePatternSettings.PATTERN_DEFINITIONS) {
     const input = patternsForm.elements[pattern.id];
     settings[pattern.id] = Boolean(input && input.checked);
@@ -38,7 +41,7 @@ async function saveFormSettings() {
 }
 
 function renderPatterns(settings) {
-  openInVoice.checked = settings.openInVoice;
+  callProvider.value = settings.callProvider;
   patternsForm.textContent = '';
 
   for (const pattern of PhonePatternSettings.PATTERN_DEFINITIONS) {
@@ -111,7 +114,7 @@ function renderPatterns(settings) {
   }
 }
 
-openInVoice.addEventListener('change', saveFormSettings);
+callProvider.addEventListener('change', saveFormSettings);
 patternsForm.addEventListener('change', saveFormSettings);
 
 resetButton.addEventListener('click', async () => {

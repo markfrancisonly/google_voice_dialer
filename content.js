@@ -10,6 +10,10 @@ if (window.top !== window.self) {
     'use strict';
 
     const phonePatterns = window.PhonePatternSettings;
+    const placesPhone = 'a[href="#"][data-local-attribute="d3ph"]';
+    const phoneSelector = location.origin === 'https://www.google.com'
+      ? `a[href^="tel:" i], ${placesPhone}`
+      : 'a[href^="tel:" i]';
     let activePatternSettings = phonePatterns.getDefaultSettings();
 
     // Tags/containers to ignore
@@ -261,6 +265,8 @@ if (window.top !== window.self) {
         budget--;
         const href = anchor.getAttribute('href') || '';
         if (href.toLowerCase().startsWith('tel:')) continue;
+        // Keep Google's scripted phone controls intact for the event handler.
+        if (href === '#' && anchor.matches(placesPhone)) continue;
 
         const text = (anchor.textContent || '').replace(/\s+/g, ' ').trim();
         if (!/\d/.test(text) || text.length > 80) continue;
@@ -356,28 +362,67 @@ if (window.top !== window.self) {
     // Handle both existing tel: anchors (including Gmail's) and our links.
     // Keep the actual href intact for copy, modified clicks and other dialers.
     window.addEventListener('click', (event) => {
-      if (!activePatternSettings.openInVoice || !event.isTrusted || event.defaultPrevented ||
-          event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-      if (event.target?.isContentEditable) return;
+      if (!event.isTrusted || event.defaultPrevented || event.button !== 0 ||
+          event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (!chrome.runtime?.id || event.target?.isContentEditable) return;
       const linkUrl = getTelLinkUrl(event.target);
       if (!linkUrl) return;
-      const url = phonePatterns.googleVoiceCallUrl({ linkUrl });
-      if (!url) return;
+      const voiceUrl = phonePatterns.googleVoiceCallUrl({ linkUrl });
+      if (!voiceUrl) return;
 
+      // Cancel synchronously. Only an actual phone click needs a storage read.
       event.preventDefault();
       event.stopPropagation();
-      followVoiceLink(url);
+      openPhoneLink(linkUrl, voiceUrl);
     }, true);
 
-    function getTelLinkUrl(eventTarget) {
+    async function openPhoneLink(linkUrl, voiceUrl) {
+      // A suspended tab can miss changes. Use the saved app for this click,
+      // even if the page was opened with a different dialer selected.
+      try {
+        const { callProvider } = await phonePatterns.loadSettings();
+        if (!chrome.runtime?.id) return;
+        if (callProvider === 'voice') followVoiceLink(voiceUrl);
+        else window.location.assign(linkUrl);
+      } catch (err) {
+        console.warn('Phone Linkifier could not open the selected dialer:', err);
+      }
+    }
+
+    function placesTelUrl(link) {
+      // Google Search puts the number in the label of a scripted "#" link.
+      // Only accept the number when the accessible and displayed values agree.
+      if (location.pathname !== '/search' || link.isContentEditable) return '';
+      const label = link.querySelector('[aria-label]')?.getAttribute('aria-label');
+      const match = /^Call Phone Number\s+(.+)$/i.exec(label || '');
+      if (!match) return '';
+      const text = link.textContent.replace(/[\u200b\u200e\u200f]/g, '').trim();
+      const number = phonePatterns.googleVoiceNumber({ selectionText: text });
+      if (!number || number !== phonePatterns.googleVoiceNumber({ selectionText: match[1] })) return '';
+      return 'tel:' + number;
+    }
+
+    function getTelLinkUrl(eventTarget, forContextMenu = false) {
       const element = eventTarget && eventTarget.nodeType === Node.ELEMENT_NODE
         ? eventTarget
         : eventTarget && eventTarget.parentElement;
 
       if (!element || typeof element.closest !== 'function') return '';
 
-      const link = element.closest('a[href^="tel:" i]');
-      return link ? link.href : '';
+      const link = element.closest(phoneSelector);
+      if (!link) return '';
+      if (link.getAttribute('href') !== '#') return link.href;
+
+      const tel = placesTelUrl(link);
+      if (tel && forContextMenu) {
+        // Chrome snapshots the actual href for contextMenus.onClicked.
+        // Restore Google's link as soon as the menu has captured the number.
+        link.setAttribute('href', tel);
+        setTimeout(() => {
+          if (link.getAttribute('href') === tel) link.setAttribute('href', '#');
+        }, 0);
+      }
+      return tel;
     }
 
     let lastMenuLink = '';
@@ -425,7 +470,8 @@ if (window.top !== window.self) {
     function updateContextMenuForRightClick(event) {
       clearTimeout(hoverTimer);
       const selectionText = String(window.getSelection() || '').trim();
-      sendMenuContext(selectionText ? '' : getTelLinkUrl(event.target), selectionText);
+      const linkUrl = selectionText ? '' : getTelLinkUrl(event.target, event.type === 'contextmenu');
+      sendMenuContext(linkUrl, selectionText);
     }
 
     function updateContextMenuBeforeRightClick(event) {
@@ -511,7 +557,6 @@ if (window.top !== window.self) {
           next[id] === activePatternSettings[id] &&
           (!modeSetting || next[modeSetting] === activePatternSettings[modeSetting])
         )) {
-          activePatternSettings.openInVoice = next.openInVoice;
           return;
         }
         activePatternSettings = next;
